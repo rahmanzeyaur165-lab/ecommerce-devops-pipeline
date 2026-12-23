@@ -1,0 +1,34 @@
+groups:
+  - name: ecommerce
+    rules:
+      - alert: EcommerceApplicationDown
+        expr: up{job="ecommerce"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: E-commerce application metrics endpoint is unavailable
+
+      - alert: EcommerceHighJvmHeapUsage
+        expr: sum(jvm_memory_used_bytes{application="ecommerce", area="heap"}) / sum(jvm_memory_max_bytes{application="ecommerce", area="heap"}) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: E-commerce JVM heap usage is above 90 percent
+
+      - alert: EcommerceHighHostCpuUsage
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: EC2 host CPU usage is above 85 percent
+
+      - alert: EcommerceHighHostMemoryUsage
+        expr: 1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: EC2 host memory usage is above 90 percent

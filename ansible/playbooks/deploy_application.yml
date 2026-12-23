@@ -1,0 +1,166 @@
+---
+- name: Deploy the tested ECR image to EC2
+  hosts: ecommerce
+  become: true
+  vars:
+    application_directory: /opt/ecommerce
+    application_env_file: /opt/ecommerce/app.env
+    previous_env_file: /opt/ecommerce/app.env.previous
+    previous_image_file: /opt/ecommerce/previous-image
+    deployed_image: "{{ ecr_registry }}/{{ ecr_repository }}:{{ image_tag }}"
+  tasks:
+    - name: Require deployment inputs
+      ansible.builtin.assert:
+        that:
+          - aws_region | length > 0
+          - ecr_registry | length > 0
+          - ecr_repository | length > 0
+          - image_tag is match('^[0-9a-f]{40}$')
+          - app_env_source | length > 0
+
+    - name: Ensure the application directory exists
+      ansible.builtin.file:
+        path: "{{ application_directory }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Check whether an application environment file exists
+      ansible.builtin.stat:
+        path: "{{ application_env_file }}"
+      register: current_env_file
+
+    - name: Preserve the current application environment for rollback
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ application_env_file }}"
+        dest: "{{ previous_env_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: current_env_file.stat.exists
+      no_log: true
+
+    - name: Install the application environment file
+      ansible.builtin.copy:
+        src: "{{ app_env_source }}"
+        dest: "{{ application_env_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Inspect the currently deployed container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - ecommerce-app
+      register: current_container
+      changed_when: false
+      failed_when: false
+
+    - name: Save the current image for rollback
+      ansible.builtin.copy:
+        content: "{{ (current_container.stdout | from_json | first).Config.Image }}\n"
+        dest: "{{ previous_image_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: current_container.rc == 0
+
+    - name: Remove a stale rollback image marker for first deployment
+      ansible.builtin.file:
+        path: "{{ previous_image_file }}"
+        state: absent
+      when: current_container.rc != 0
+
+    - name: Authenticate to ECR using the EC2 instance role
+      block:
+        - name: Get an ECR login password from the instance role
+          ansible.builtin.command:
+            argv:
+              - aws
+              - ecr
+              - get-login-password
+              - --region
+              - "{{ aws_region }}"
+          register: ecr_password
+          changed_when: false
+          no_log: true
+
+        - name: Log in to ECR
+          ansible.builtin.command:
+            argv:
+              - docker
+              - login
+              - --username
+              - AWS
+              - --password-stdin
+              - "{{ ecr_registry }}"
+            stdin: "{{ ecr_password.stdout }}"
+          changed_when: true
+          no_log: true
+
+    - name: Pull the release image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - pull
+          - "{{ deployed_image }}"
+      changed_when: true
+
+    - name: Log out from ECR after pulling the release image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - logout
+          - "{{ ecr_registry }}"
+      changed_when: true
+
+    - name: Stop the previous application container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - --force
+          - ecommerce-app
+      register: remove_previous_container
+      changed_when: remove_previous_container.rc == 0
+      failed_when: false
+
+    - name: Start the release image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name
+          - ecommerce-app
+          - --restart
+          - unless-stopped
+          - --network
+          - ecommerce-net
+          - --network-alias
+          - app
+          - --publish
+          - "8080:8080"
+          - --publish
+          - "127.0.0.1:8081:8081"
+          - --env-file
+          - "{{ application_env_file }}"
+          - "{{ deployed_image }}"
+      changed_when: true
+
+    - name: Wait for the application health endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8081/actuator/health
+        status_code: 200
+        return_content: true
+      register: application_health
+      retries: 18
+      delay: 10
+      until:
+        - application_health.status == 200
+        - application_health.json.status == "UP"

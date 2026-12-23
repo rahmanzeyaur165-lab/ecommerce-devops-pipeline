@@ -1,0 +1,6 @@
+[ecommerce]
+# Replace this example with the EC2 private IP or private DNS name.
+# 10.0.1.10 ansible_user=ec2-user
+
+[ecommerce:vars]
+ansible_python_interpreter=/usr/bin/python3

@@ -1,0 +1,147 @@
+---
+- name: Restore the previous application image after a failed deployment
+  hosts: ecommerce
+  become: true
+  vars:
+    application_env_file: /opt/ecommerce/app.env
+    previous_env_file: /opt/ecommerce/app.env.previous
+    previous_image_file: /opt/ecommerce/previous-image
+  tasks:
+    - name: Check for a recorded previous image
+      ansible.builtin.stat:
+        path: "{{ previous_image_file }}"
+      register: previous_image_status
+
+    - name: Stop when there is no previous image to restore
+      ansible.builtin.fail:
+        msg: "Rollback is unavailable because this was the first deployment."
+      when: not previous_image_status.stat.exists
+
+    - name: Read the previous image reference
+      ansible.builtin.slurp:
+        src: "{{ previous_image_file }}"
+      register: previous_image_contents
+
+    - name: Check for a recorded previous environment file
+      ansible.builtin.stat:
+        path: "{{ previous_env_file }}"
+      register: previous_env_status
+
+    - name: Require the previous environment file for a safe rollback
+      ansible.builtin.assert:
+        that:
+          - previous_env_status.stat.exists
+        fail_msg: "Rollback is unavailable because the previous application environment was not recorded."
+
+    - name: Restore the previous application environment file
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ previous_env_file }}"
+        dest: "{{ application_env_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Check whether the previous image is already available locally
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - inspect
+          - "{{ previous_image_contents.content | b64decode | trim }}"
+      register: previous_image_local
+      changed_when: false
+      failed_when: false
+
+    - name: Authenticate to ECR using the EC2 instance role
+      block:
+        - name: Get an ECR login password from the instance role
+          ansible.builtin.command:
+            argv:
+              - aws
+              - ecr
+              - get-login-password
+              - --region
+              - "{{ aws_region }}"
+          register: ecr_password
+          changed_when: false
+          no_log: true
+
+        - name: Log in to ECR
+          ansible.builtin.command:
+            argv:
+              - docker
+              - login
+              - --username
+              - AWS
+              - --password-stdin
+              - "{{ ecr_registry }}"
+            stdin: "{{ ecr_password.stdout }}"
+          changed_when: true
+          no_log: true
+      when: previous_image_local.rc != 0
+
+    - name: Pull the previous image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - pull
+          - "{{ previous_image_contents.content | b64decode | trim }}"
+      changed_when: true
+      when: previous_image_local.rc != 0
+
+    - name: Log out from ECR after pulling the previous image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - logout
+          - "{{ ecr_registry }}"
+      changed_when: true
+      when: previous_image_local.rc != 0
+
+    - name: Remove the failed application container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - --force
+          - ecommerce-app
+      register: remove_failed_container
+      changed_when: remove_failed_container.rc == 0
+      failed_when: false
+
+    - name: Restart the previous application image
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name
+          - ecommerce-app
+          - --restart
+          - unless-stopped
+          - --network
+          - ecommerce-net
+          - --network-alias
+          - app
+          - --publish
+          - "8080:8080"
+          - --publish
+          - "127.0.0.1:8081:8081"
+          - --env-file
+          - "{{ application_env_file }}"
+          - "{{ previous_image_contents.content | b64decode | trim }}"
+      changed_when: true
+
+    - name: Verify the restored application is healthy
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8081/actuator/health
+        status_code: 200
+        return_content: true
+      register: rollback_health
+      retries: 18
+      delay: 10
+      until:
+        - rollback_health.status == 200
+        - rollback_health.json.status == "UP"

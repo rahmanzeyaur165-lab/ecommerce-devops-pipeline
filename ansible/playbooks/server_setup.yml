@@ -1,0 +1,307 @@
+---
+- name: Configure the Amazon Linux EC2 application host
+  hosts: ecommerce
+  become: true
+  vars:
+    cloudwatch_config_source: "{{ playbook_dir }}/../../monitoring/cloudwatch/amazon-cloudwatch-agent.json"
+    cloudwatch_config_destination: /opt/ecommerce/amazon-cloudwatch-agent.json
+    monitoring_source: "{{ playbook_dir }}/../../monitoring/"
+    monitoring_directory: /opt/ecommerce/monitoring
+  roles:
+    - docker
+  tasks:
+    - name: Apply Docker daemon configuration before starting monitoring services
+      ansible.builtin.meta: flush_handlers
+
+    - name: Create application configuration directory
+      ansible.builtin.file:
+        path: /opt/ecommerce
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Install CloudWatch Agent configuration
+      ansible.builtin.copy:
+        src: "{{ cloudwatch_config_source }}"
+        dest: "{{ cloudwatch_config_destination }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Require a Grafana admin secret file
+      ansible.builtin.assert:
+        that:
+          - monitoring_env_source is defined
+          - monitoring_env_source | length > 0
+        fail_msg: "Provide the ecommerce-monitoring-env Jenkins secret file."
+
+    - name: Copy Prometheus and Grafana configuration to EC2
+      ansible.builtin.copy:
+        src: "{{ monitoring_source }}"
+        dest: "{{ monitoring_directory }}/"
+        owner: root
+        group: root
+        mode: preserve
+        directory_mode: "0755"
+      register: monitoring_configuration
+
+    - name: Install the Grafana environment file
+      ansible.builtin.copy:
+        src: "{{ monitoring_env_source }}"
+        dest: "{{ monitoring_directory }}/grafana.env"
+        owner: root
+        group: root
+        mode: "0600"
+      register: monitoring_environment
+      no_log: true
+
+    - name: Inspect Prometheus data volume
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - inspect
+          - ecommerce-prometheus-data
+      register: prometheus_volume
+      changed_when: false
+      failed_when: false
+
+    - name: Create Prometheus data volume when missing
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - create
+          - ecommerce-prometheus-data
+      when: prometheus_volume.rc != 0
+      changed_when: true
+
+    - name: Inspect Grafana data volume
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - inspect
+          - ecommerce-grafana-data
+      register: grafana_volume
+      changed_when: false
+      failed_when: false
+
+    - name: Create Grafana data volume when missing
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - create
+          - ecommerce-grafana-data
+      when: grafana_volume.rc != 0
+      changed_when: true
+
+    - name: Check whether Prometheus is running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - ps
+          - --filter
+          - name=ecomm-prometheus
+          - --filter
+          - status=running
+          - --quiet
+      register: prometheus_running
+      changed_when: false
+
+    - name: Remove a stopped Prometheus container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - --force
+          - ecomm-prometheus
+      when: prometheus_running.stdout | trim | length == 0
+      register: remove_stopped_prometheus
+      changed_when: remove_stopped_prometheus.rc == 0
+      failed_when: false
+
+    - name: Start Prometheus when it is not running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name
+          - ecomm-prometheus
+          - --restart
+          - unless-stopped
+          - --network
+          - ecommerce-net
+          - --network-alias
+          - prometheus
+          - --publish
+          - "127.0.0.1:9090:9090"
+          - --mount
+          - "type=bind,src={{ monitoring_directory }}/prometheus/prometheus.yml,dst=/etc/prometheus/prometheus.yml,readonly"
+          - --mount
+          - "type=bind,src={{ monitoring_directory }}/prometheus/alert-rules.yml,dst=/etc/prometheus/alert-rules.yml,readonly"
+          - --mount
+          - "type=volume,src=ecommerce-prometheus-data,dst=/prometheus"
+          - prom/prometheus:v3.5.0
+          - --config.file=/etc/prometheus/prometheus.yml
+          - --storage.tsdb.path=/prometheus
+          - --web.enable-lifecycle
+      when: prometheus_running.stdout | trim | length == 0
+      changed_when: true
+
+    - name: Restart Prometheus when its configuration changed
+      ansible.builtin.command:
+        argv:
+          - docker
+          - restart
+          - ecomm-prometheus
+      when:
+        - prometheus_running.stdout | trim | length > 0
+        - monitoring_configuration.changed
+      changed_when: true
+
+    - name: Check whether Grafana is running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - ps
+          - --filter
+          - name=ecomm-grafana
+          - --filter
+          - status=running
+          - --quiet
+      register: grafana_running
+      changed_when: false
+
+    - name: Remove a stopped Grafana container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - --force
+          - ecomm-grafana
+      when: grafana_running.stdout | trim | length == 0
+      register: remove_stopped_grafana
+      changed_when: remove_stopped_grafana.rc == 0
+      failed_when: false
+
+    - name: Start Grafana when it is not running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name
+          - ecomm-grafana
+          - --restart
+          - unless-stopped
+          - --network
+          - ecommerce-net
+          - --publish
+          - "127.0.0.1:3000:3000"
+          - --env-file
+          - "{{ monitoring_directory }}/grafana.env"
+          - --mount
+          - "type=bind,src={{ monitoring_directory }}/grafana/provisioning,dst=/etc/grafana/provisioning,readonly"
+          - --mount
+          - "type=bind,src={{ monitoring_directory }}/grafana/dashboards,dst=/var/lib/grafana/dashboards,readonly"
+          - --mount
+          - "type=volume,src=ecommerce-grafana-data,dst=/var/lib/grafana"
+          - grafana/grafana:12.1.1
+      when: grafana_running.stdout | trim | length == 0
+      changed_when: true
+
+    - name: Restart Grafana when its configuration or secret changed
+      ansible.builtin.command:
+        argv:
+          - docker
+          - restart
+          - ecomm-grafana
+      when:
+        - grafana_running.stdout | trim | length > 0
+        - monitoring_configuration.changed or monitoring_environment.changed
+      changed_when: true
+
+    - name: Check whether Node Exporter is running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - ps
+          - --filter
+          - name=ecomm-node-exporter
+          - --filter
+          - status=running
+          - --quiet
+      register: node_exporter_running
+      changed_when: false
+
+    - name: Remove a stopped Node Exporter container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - --force
+          - ecomm-node-exporter
+      when: node_exporter_running.stdout | trim | length == 0
+      register: remove_stopped_node_exporter
+      changed_when: remove_stopped_node_exporter.rc == 0
+      failed_when: false
+
+    - name: Start Node Exporter when it is not running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name
+          - ecomm-node-exporter
+          - --restart
+          - unless-stopped
+          - --network
+          - ecommerce-net
+          - --network-alias
+          - node-exporter
+          - --pid
+          - host
+          - --mount
+          - "type=bind,src=/,dst=/host,readonly,bind-propagation=rslave"
+          - prom/node-exporter:v1.9.1
+          - --path.rootfs=/host
+          - --path.procfs=/host/proc
+          - --path.sysfs=/host/sys
+      when: node_exporter_running.stdout | trim | length == 0
+      changed_when: true
+
+    - name: Wait for Prometheus health
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9090/-/healthy
+        status_code: 200
+      register: prometheus_health
+      retries: 12
+      delay: 5
+      until: prometheus_health.status == 200
+
+    - name: Wait for Grafana health
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/api/health
+        status_code: 200
+      register: grafana_health
+      retries: 12
+      delay: 5
+      until: grafana_health.status == 200
+
+    - name: Apply CloudWatch Agent configuration
+      ansible.builtin.command:
+        argv:
+          - /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+          - -a
+          - fetch-config
+          - -m
+          - ec2
+          - -c
+          - "file:{{ cloudwatch_config_destination }}"
+          - -s
+      changed_when: true
