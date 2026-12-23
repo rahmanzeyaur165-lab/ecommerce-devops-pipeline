@@ -35,3 +35,11 @@ build/
 ### Others ###
 *.log
 .env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+ansible/inventory/hosts.ini
+ansible/inventory/hosts.yml
+ansible/**/*.vault.yml

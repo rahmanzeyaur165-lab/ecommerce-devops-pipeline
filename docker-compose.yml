@@ -1,14 +1,14 @@
-version: '3.8'
-
 services:
   mysql:
     image: mysql:8.0
     container_name: ecomm-mysql
     environment:
-      MYSQL_DATABASE: ecommjava
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: ${DB_NAME:-ecommjava}
+      MYSQL_USER: ${DB_USER:-ecomm_app}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
     ports:
-      - "3306:3306"
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
@@ -16,19 +16,25 @@ services:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       timeout: 10s
       retries: 5
+      start_period: 30s
     networks:
       - ecomm-net
 
   app:
+    image: ${APP_IMAGE:-ecommerce-devops:local}
     build: .
     container_name: ecomm-app
     ports:
-      - "8080:8080"
+      - "${APP_PORT:-8080}:8080"
     environment:
       DB_HOST: mysql
-      DB_PORT: 3306
-      DB_USER: root
-      DB_PASSWORD: root
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-ecommjava}
+      DB_USER: ${DB_USER:-ecomm_app}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
     depends_on:
       mysql:
         condition: service_healthy
@@ -38,6 +44,7 @@ services:
 networks:
   ecomm-net:
     driver: bridge
+    name: ecommerce-net
 
 volumes:
   mysql-data:

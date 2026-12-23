@@ -10,6 +10,7 @@ import com.ecomm.repository.CustomerRepository;
 import com.ecomm.repository.CategoryRepository;
 import com.ecomm.repository.ProductRepository;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import java.math.BigDecimal;
@@ -25,16 +26,18 @@ public class EcommerceApplication {
     public CommandLineRunner dataLoader(CustomerRepository customerRepository, 
                                         CategoryRepository categoryRepository, 
                                         ProductRepository productRepository, 
-                                        PasswordEncoder passwordEncoder) {
+                                        PasswordEncoder passwordEncoder,
+                                        @Value("${app.bootstrap-admin.username:}") String adminUsername,
+                                        @Value("${app.bootstrap-admin.password:}") String adminPassword,
+                                        @Value("${app.bootstrap-admin.email:}") String adminEmail) {
         return args -> {
-            // Check if admin exists
-            if (customerRepository.findByUsername("admin").isEmpty()) {
+            if (!adminUsername.isBlank() && !adminPassword.isBlank()
+                    && customerRepository.findByUsername(adminUsername).isEmpty()) {
                 Customer admin = new Customer();
-                admin.setUsername("admin");
-                admin.setEmail("admin@example.com");
-                admin.setPassword(passwordEncoder.encode("admin123"));
+                admin.setUsername(adminUsername);
+                admin.setEmail(adminEmail.isBlank() ? adminUsername + "@example.invalid" : adminEmail);
+                admin.setPassword(passwordEncoder.encode(adminPassword));
                 admin.setRole("ADMIN");
-                admin.setAddress("Admin HQ");
                 customerRepository.save(admin);
             }
             

@@ -18,10 +18,9 @@ public class CustomerService {
     private PasswordEncoder passwordEncoder;
 
     public Customer registerCustomer(Customer customer) {
+        customer.setId(null);
         customer.setPassword(passwordEncoder.encode(customer.getPassword()));
-        if (customer.getRole() == null || customer.getRole().isEmpty()) {
-            customer.setRole("USER");
-        }
+        customer.setRole("USER");
         return customerRepository.save(customer);
     }
 

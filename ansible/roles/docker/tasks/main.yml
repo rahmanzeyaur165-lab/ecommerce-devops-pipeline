@@ -1,0 +1,50 @@
+---
+- name: Install Docker, AWS CLI, and CloudWatch Agent
+  ansible.builtin.dnf:
+    name:
+      - docker
+      - awscli
+      - amazon-cloudwatch-agent
+    state: present
+
+- name: Enable and start Docker
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Configure bounded Docker JSON logs
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "5"
+        }
+      }
+  notify: Restart Docker
+
+- name: Check the application Docker network
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - ecommerce-net
+  register: ecommerce_network
+  changed_when: false
+  failed_when: false
+
+- name: Create the application Docker network
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - create
+      - ecommerce-net
+  when: ecommerce_network.rc != 0

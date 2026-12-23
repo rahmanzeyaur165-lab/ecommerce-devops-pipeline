@@ -17,7 +17,3 @@ CREATE TABLE IF NOT EXISTS customer (
 
 -- init.sql provides raw SQL schema if needed, but hibernate handles table creation.
 -- The inserts have been moved to CommandLineRunner in Spring Boot for proper BCrypt encoding.
-
-
-INSERT INTO customer (username, email, password, role, address)
-VALUES ('user', 'user@example.com', '$2a$10$fWn3F2v.L00cRz7eU7fM/eh/hB9.QOa9w5GkR.n1xP1nF5F1f.D9a', 'USER', 'User Home');

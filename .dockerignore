@@ -1,0 +1,14 @@
+.git
+.github
+.idea
+.vscode
+ansible
+monitoring
+src
+*.md
+*.iml
+*.log
+docker-compose*.yml
+init.sql
+target/*
+!target/ecommerce-devops-0.0.1-SNAPSHOT.jar
